@@ -5,13 +5,10 @@ import re
 from dotenv import load_dotenv
 from mcp.server import MCPServer
 
-from devbridge.github_client import GitHubClient, GitHubAPIError
+from devbridge.github_client import GitHubClient
 
-
-# Load environment variables from .env
 load_dotenv()
 
-# Create the MCP server
 mcp = MCPServer(
     "DevBridge",
     version="0.1.0",
@@ -20,49 +17,33 @@ mcp = MCPServer(
 
 
 def get_github_client():
-    """Create a GitHub client using the configured token."""
     token = os.getenv("GITHUB_TOKEN")
-
     if not token:
-        raise ValueError(
-            "GITHUB_TOKEN is missing. Add it to your .env file."
-        )
-
+        raise ValueError("GITHUB_TOKEN is missing. Add it to your .env file.")
     return GitHubClient(token)
 
 
 def validate_name(value: str, field: str) -> str:
-    """Validate GitHub owner and repository names."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", value):
         raise ValueError(f"Invalid GitHub {field} name.")
-
     return value
 
 
 def validate_limit(limit: int) -> int:
-    """Keep API result limits between 1 and 100."""
     if not 1 <= limit <= 100:
         raise ValueError("Limit must be between 1 and 100.")
-
     return limit
 
 
 @mcp.tool()
 def server_status() -> dict:
-    """Check whether the DevBridge MCP server is running."""
-    return {
-        "name": "DevBridge",
-        "status": "ok",
-        "version": "0.1.0"
-    }
+    return {"name": "DevBridge", "status": "ok", "version": "0.1.0"}
 
 
 @mcp.tool()
 async def get_github_user() -> dict:
-    """Get information about the authenticated GitHub user."""
     client = get_github_client()
     user = await client.get("/user")
-
     return {
         "username": user["login"],
         "name": user.get("name"),
@@ -73,29 +54,16 @@ async def get_github_user() -> dict:
 
 
 @mcp.tool()
-async def list_repositories(
-    limit: int = 10,
-    sort: str = "updated"
-) -> list:
-    """List repositories accessible to the authenticated GitHub user."""
+async def list_repositories(limit: int = 10, sort: str = "updated") -> list:
     limit = validate_limit(limit)
-
     allowed_sorts = {"created", "updated", "pushed", "full_name"}
-
     if sort not in allowed_sorts:
-        raise ValueError(
-            "Sort must be created, updated, pushed, or full_name."
-        )
+        raise ValueError("Sort must be created, updated, pushed, or full_name.")
 
     client = get_github_client()
-
     repositories = await client.get(
         "/user/repos",
-        params={
-            "per_page": limit,
-            "sort": sort,
-            "direction": "desc"
-        }
+        params={"per_page": limit, "sort": sort, "direction": "desc"}
     )
 
     return [
@@ -113,12 +81,8 @@ async def list_repositories(
 
 @mcp.tool()
 async def list_repository_issues(
-    owner: str,
-    repo: str,
-    limit: int = 10,
-    state: str = "open"
+    owner: str, repo: str, limit: int = 10, state: str = "open"
 ) -> list:
-    """List issues in a GitHub repository, excluding pull requests."""
     owner = validate_name(owner, "owner")
     repo = validate_name(repo, "repository")
     limit = validate_limit(limit)
@@ -127,13 +91,9 @@ async def list_repository_issues(
         raise ValueError("State must be open, closed, or all.")
 
     client = get_github_client()
-
     issues = await client.get(
         f"/repos/{owner}/{repo}/issues",
-        params={
-            "per_page": limit,
-            "state": state
-        }
+        params={"per_page": limit, "state": state}
     )
 
     return [
@@ -149,18 +109,113 @@ async def list_repository_issues(
 
 
 @mcp.tool()
-async def list_recent_commits(
-    owner: str,
-    repo: str,
-    limit: int = 10
+async def create_github_issue(
+    owner: str, repo: str, title: str, body: str = ""
+) -> dict:
+    owner = validate_name(owner, "owner")
+    repo = validate_name(repo, "repository")
+    title = title.strip()
+
+    if not title:
+        raise ValueError("Issue title cannot be empty.")
+    if len(title) > 256:
+        raise ValueError("Issue title cannot exceed 256 characters.")
+
+    client = get_github_client()
+    issue = await client.post(
+        f"/repos/{owner}/{repo}/issues",
+        data={"title": title, "body": body}
+    )
+
+    return {
+        "number": issue["number"],
+        "title": issue["title"],
+        "state": issue["state"],
+        "url": issue["html_url"]
+    }
+
+
+@mcp.tool()
+async def search_github_issues(
+    query: str, limit: int = 10, state: str = "open"
 ) -> list:
-    """List recent commits in a GitHub repository."""
+    query = query.strip()
+    if not query:
+        raise ValueError("Search query cannot be empty.")
+
+    limit = validate_limit(limit)
+
+    if state not in {"open", "closed", "all"}:
+        raise ValueError("State must be open, closed, or all.")
+
+    search_query = f"{query} is:issue"
+    if state != "all":
+        search_query += f" is:{state}"
+
+    client = get_github_client()
+    results = await client.get(
+        "/search/issues",
+        params={
+            "q": search_query,
+            "per_page": limit,
+            "sort": "created",
+            "order": "desc"
+        }
+    )
+
+    return [
+        {
+            "number": issue["number"],
+            "title": issue["title"],
+            "state": issue["state"],
+            "repository": issue["repository_url"].split("/repos/")[-1],
+            "url": issue["html_url"]
+        }
+        for issue in results["items"]
+    ]
+
+
+@mcp.tool()
+async def get_github_issue(
+    owner: str, repo: str, issue_number: int
+) -> dict:
+    """Get detailed information about a specific GitHub issue."""
+
+    owner = validate_name(owner, "owner")
+    repo = validate_name(repo, "repository")
+
+    if issue_number < 1:
+        raise ValueError("Issue number must be positive.")
+
+    client = get_github_client()
+    issue = await client.get(
+        f"/repos/{owner}/{repo}/issues/{issue_number}"
+    )
+
+    if "pull_request" in issue:
+        raise ValueError("The requested item is a pull request, not an issue.")
+
+    return {
+        "number": issue["number"],
+        "title": issue["title"],
+        "body": issue.get("body"),
+        "state": issue["state"],
+        "author": issue["user"]["login"],
+        "created_at": issue["created_at"],
+        "updated_at": issue["updated_at"],
+        "url": issue["html_url"]
+    }
+
+
+@mcp.tool()
+async def list_recent_commits(
+    owner: str, repo: str, limit: int = 10
+) -> list:
     owner = validate_name(owner, "owner")
     repo = validate_name(repo, "repository")
     limit = validate_limit(limit)
 
     client = get_github_client()
-
     commits = await client.get(
         f"/repos/{owner}/{repo}/commits",
         params={"per_page": limit}
@@ -170,8 +225,16 @@ async def list_recent_commits(
         {
             "sha": commit["sha"],
             "message": commit["commit"]["message"],
-            "author": commit["commit"]["author"]["name"],
-            "date": commit["commit"]["author"]["date"],
+            "author": (
+                commit["commit"]["author"]["name"]
+                if commit["commit"].get("author")
+                else "Unknown"
+            ),
+            "date": (
+                commit["commit"]["author"]["date"]
+                if commit["commit"].get("author")
+                else None
+            ),
             "url": commit["html_url"]
         }
         for commit in commits
@@ -180,7 +243,6 @@ async def list_recent_commits(
 
 @mcp.resource("devbridge://about")
 def about_devbridge() -> str:
-    """Get information about the DevBridge project."""
     return (
         "DevBridge is an AI-powered developer assistant. "
         "It uses the Model Context Protocol to expose GitHub "
